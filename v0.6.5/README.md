@@ -8,6 +8,7 @@ v0.6 の機能をそのままに、**Kubernetes（CloudNative Days の [OSS Show
 | 項目 | 内容 |
 |---|---|
 | 音声を WebSocket で運ぶ | `audio.transport: websocket` にすると、音声も画面と同じ HTTPS の WebSocket（`/ws`）で運ぶ。ブラウザはマイクを 16kHz の G.711 μ-law にして 20ms ごとに送り（発言中だけ）、サーバ（`server/src/media.rs`）が Opus に符号化して Janus AudioBridge に **plain RTP（127.0.0.1）** で渡す。ミックスされた音は逆の順でブラウザへ返す（無音のときは送らない）。ミックス・割り込み・発言枠・録音（`.mjr` → MP3）・読み上げは今までどおり Janus が行う。**UDP 20000-20200 の開放と `janus.public_ip` は不要**。ブラウザ側は AudioWorklet（`web/public/macross-audio.js`）で、80ms のバッファでネットのゆらぎを吸収し、400ms 以上遅れたら追いつく。既定は従来どおり `webrtc` |
+| WebSocket 音声の修正（k8s で音声が通らなかった件） | ① AudioBridge のルームを `allow_rtp_participants: true` で作る（既定の false では、サーバの plain RTP での参加が「Plain RTP participants not allowed in this room」で拒否され、誰も音声に参加できなかった）。② 参加した直後に、サーバから Janus へ無音を 1 フレーム送る（Janus は plain RTP の参加者から RTP を 1 つ受け取るまでミックスした音を送らないため、話していない人には何も聞こえなかった）。ルームは `permanent: false` なので、Janus を起動し直すと新しい設定で作り直される（k8s では Pod ごと入れ替わる）。通し試験は `tools/ws_audio_test.py` |
 | デモ: パスワードなしで入室 | `demo.open_entry: true` にすると、**接続上限（`limits.max_connections`）に達していない間は、一般ユーザーがパスワードなしで入室できる**。ログイン画面の「入室する」で一般 ID を自動発行して入室（名前は任意。空欄なら「ゲスト 0000-0012」）、既存の一般 ID はパスワード欄を空にしてもログインできる。**スーパーユーザー（0000）と管理者は常にパスワードが必要**。満員のときは「ただいま満員です」と断る。パスワードなしで入った人にはパスワード変更を強制しない（任意で設定はできる）。自動発行の ID は `demo.max_guests`（既定 1000）まで。ゲスト入室は操作履歴に「ゲスト入室」として残る |
 | 0000 のパスワードをハッシュで指定 | `superuser.password_hash` に Argon2id のハッシュを書くと、0000 を作るときにそのパスワードにする（初期パスワードをログに出さない）。設定ファイルが公開される環境向け。パスワードそのものは書かない |
 | Kubernetes 用の YAML | `k8s/`（`configmap.yaml` = Macross.yaml、`app.yaml` = PVC・Deployment・Service・HTTPRoute）。全部のコンテナ（server・janus・caddy・filebrowser・prometheus・grafana・node-exporter）を 1 つの Pod に入れ、docker compose 版と同じく 127.0.0.1 でつなぐ。Caddy は `server.https: gateway`（Pod の :8081 で HTTP。TLS は Gateway が終端）。`/files/`・`/grafana/` の admin 限定はそのまま |
@@ -29,6 +30,9 @@ v0.6 の機能をそのままに、**Kubernetes（CloudNative Days の [OSS Show
 1. `v0.6.5` ブランチに push すると、Actions がイメージを ghcr.io に公開する。初回はパッケージが非公開で作られるので、GitHub の「Packages」→ 各パッケージ → Package settings → Change visibility で **Public** にする（認証なしで pull できる必要がある）
 2. oss-showcase を fork し、`k8s/` の 2 つのファイルを `apps/macross/` にコピーして PR を出す（`python3 scripts/check.py` で確かめる）
 3. マージされると `https://macross.showcase.cloudnativedays.jp` で開ける
+4. 音声を確かめる: `E2E_HOST=macross.showcase.cloudnativedays.jp python tools/ws_audio_test.py`（ゲスト 2 人で入室し、片方の送話がもう片方に届くかを見る）
+
+修正したイメージを同じタグ（`:0.6.5`）で出し直したときは、ノードに古いイメージが残っていると使われ続ける（`imagePullPolicy` の既定は IfNotPresent）。確実に入れ替えるには、`k8s/app.yaml` の image を Actions が付ける `:0.6.5-<コミットの SHA>` にして PR を出す。
 
 ## v0.6 で変わったこと
 

@@ -295,6 +295,7 @@ impl Ctx {
                 if is_join {
                     leg.pending = None;
                     if let Some(err) = data["error"].as_str() {
+                        tracing::error!("Janus が参加を拒否しました: {} conn={} {side:?}=ch{}: {err}", self.user.id, self.conn, leg.channel);
                         let reason = format!("参加できません: {err}");
                         self.drop_leg(side, true).await;
                         self.send(ServerMsg::Left { side, reason });
@@ -303,8 +304,12 @@ impl Ctx {
                         leg.joined = true;
                         self.send(ServerMsg::Answer { side, sdp: sdp.to_string() });
                     } else if let (Some(sock), Some(port)) = (leg.rtp.take(), data["rtp"]["port"].as_u64()) {
-                        // plain RTP で参加できた。Janus の受け口へ音声を中継し始める
-                        let janus = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
+                        // plain RTP で参加できた。Janus の受け口（応答の rtp.ip / rtp.port）へ音声を中継し始める
+                        let ip = data["rtp"]["ip"]
+                            .as_str()
+                            .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+                            .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
+                        let janus = std::net::SocketAddr::new(ip, port as u16);
                         match Media::start(side, sock, janus, self.st.cfg.audio.bitrate, self.bin_tx.clone()) {
                             Ok(m) => {
                                 leg.media = Some(m);
