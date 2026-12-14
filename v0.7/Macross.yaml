@@ -22,6 +22,7 @@ server:
 
 limits:
   max_connections: 100          # 最大同時接続数
+  login_concurrency: 2          # パスワードの照合（Argon2）を同時に行う数（v0.7。超えたら最大 3 秒待ち、空かなければ「混み合っています」）
 
 channels:
   room_base: 1001               # チャンネル n は Janus のルーム番号 room_base + n - 1
@@ -63,7 +64,8 @@ superuser:                       # ID 0000（スーパーユーザー・最上�
   name: "スーパーユーザー"          # 0000 を作るときの表示名（その後は管理画面の「変更」で変える）
   furigana: ""
   email: ""                      # 0000 を作るときのメールアドレス（その後は管理画面の「変更」で変える）
-  password_hash: ""              # 0000 を作るときのパスワード（Argon2id のハッシュ）。空ならランダムな初期パスワードをログに出す
+  password_hash: ""              # 0000 を作るときのパスワード（Argon2id のハッシュ。`macross hash-password --generate` で作る）。
+                                 # 環境変数 MACROSS_SUPERUSER_PASSWORD_HASH があればそちらを優先。空ならランダムな初期パスワードをログに出す
 
 mail:
   default_from: "unit_genesis-aerial@macross.build-maika.jp" # 管理画面のメール設定で送信元を空にしたときのアドレス
@@ -92,5 +94,6 @@ external_api:
   enabled: false                 # 文字起こし等（フェーズ4で実装予定）
 
 demo:                            # デモ・展示向け（v0.6.5）
-  open_entry: false              # true = 接続上限に達していなければ一般ユーザーはパスワードなしで入室できる（管理者・0000 は除く）
+  open_entry: false              # true = 接続上限に達していなければ「入室する」で新しいゲスト ID を発行して入室できる
+                                 # （既存の ID には常にパスワードが必要。v0.7）。本番の名簿と同じサーバでは使わない
   max_guests: 1000               # パスワードなしの入室で自動発行するゲスト ID の上限

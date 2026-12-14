@@ -57,6 +57,12 @@ spec:
           env:
             - name: MACROSS_CONFIG_HOST
               value: "ConfigMap macross-config（Macross.yaml）"
+            # 0000 のパスワードのハッシュ（任意。v0.7）。Secret があれば ConfigMap の superuser.password_hash より優先する。
+            # Secret はリポジトリに置かず、クラスタで直接作る（README「0000 のパスワード」）:
+            #   kubectl create secret generic macross-superuser --from-literal=password_hash='<macross hash-password の出力>'
+            - name: MACROSS_SUPERUSER_PASSWORD_HASH
+              valueFrom:
+                secretKeyRef: { name: macross-superuser, key: password_hash, optional: true }
           volumeMounts:
             - { name: config, mountPath: /etc/macross, readOnly: true }
             - { name: data, mountPath: /srv/macross }

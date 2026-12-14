@@ -127,9 +127,11 @@ ROUTES = """
 		reverse_proxy 127.0.0.1:3000
 	}
 
-	# Macross
+	# Macross（ログインの試行制限のため、利用者の IP を X-Real-IP で渡す。v0.7）
 	handle {
-		reverse_proxy %(app)s
+		reverse_proxy %(app)s {
+			header_up X-Real-IP {client_ip}
+		}
 	}
 """
 
@@ -159,11 +161,16 @@ def render_caddy(cfg, server, domain, mode, path):
         for host in server.get("lan_hosts") or []:
             body += f"\nhttps://{str(host).strip()} {{\n\ttls internal{routes}}}\n"
     elif mode == "gateway":
-        # Kubernetes の Gateway（HTTPRoute）が TLS を終端する。Caddy は Pod の :8081 で HTTP のみ
-        body = f"{{\n\tauto_https off\n}}\n{head}\nhttp://:8081 {{\n{routes}}}\n"
+        # Kubernetes の Gateway（HTTPRoute）が TLS を終端する。Caddy は Pod の :8081 で HTTP のみ。
+        # Gateway（クラスタ内のプライベートアドレス）が付ける X-Forwarded-For から利用者の IP を取る
+        # （付けないと全員が Gateway の IP に見え、ログインの試行制限で全員が止められる。v0.7）
+        servers = "\tservers {\n\t\ttrusted_proxies static private_ranges\n\t\tclient_ip_headers X-Forwarded-For\n\t\ttrusted_proxies_strict\n\t}\n"
+        body = f"{{\n\tauto_https off\n{servers}}}\n{head}\nhttp://:8081 {{\n{routes}}}\n"
     else:
-        # Cloudflare Tunnel が TLS を終端する。Caddy は 127.0.0.1:8081 で HTTP のみ
-        body = f"{{\n\tauto_https off\n}}\n{head}\nhttp://:8081 {{\n\tbind 127.0.0.1\n{routes}}}\n"
+        # Cloudflare Tunnel が TLS を終端する。Caddy は 127.0.0.1:8081 で HTTP のみ。
+        # 同じマシンの cloudflared が付ける Cf-Connecting-IP から利用者の IP を取る（v0.7）
+        servers = "\tservers {\n\t\ttrusted_proxies static 127.0.0.1/32 ::1/128\n\t\tclient_ip_headers Cf-Connecting-IP X-Forwarded-For\n\t}\n"
+        body = f"{{\n\tauto_https off\n{servers}}}\n{head}\nhttp://:8081 {{\n\tbind 127.0.0.1\n{routes}}}\n"
     write(path, body)
 
 

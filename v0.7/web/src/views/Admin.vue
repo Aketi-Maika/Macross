@@ -115,7 +115,6 @@ async function bulk(action) {
     const skipped = r.results.filter((x) => x.result !== 'ok')
     notice.value = `${r.done} 人を${ACTION_LABEL[action]}しました` + (skipped.length ? `（対象外 ${skipped.length} 人。下の結果を確認してください）` : '')
     bulkResult.value = action === 'reset' || skipped.length ? { action, results: r.results } : null
-    if (action === 'reset') for (const x of r.results) if (x.initial_password) shown[x.id] = true
     bulkChannels.value.open = false
     clearSelection()
   } catch (e) {
@@ -432,9 +431,6 @@ async function setFlag(u, key, value) {
   }
 }
 
-/** 初期パスワードを表示中のユーザ */
-const shown = reactive({})
-
 async function resetPassword(u) {
   if (!confirm(`${u.name}（${u.display_id}）のパスワードをリセットしますか？\n新しい初期パスワードを発行し、ログイン中の場合はログアウトさせます。`)) return
   error.value = notice.value = ''
@@ -443,9 +439,8 @@ async function resetPassword(u) {
       send_mail: resetMail.value && mailEnabled.value && !!u.email,
     })
     const m = mailResult(r.mail)
-    notice.value = `${u.name}（${u.display_id}）の新しい初期パスワード: ${r.initial_password}（${m || '本人に伝えてください'}。次回ログイン時に変更を求められます）`
+    notice.value = `${u.name}（${u.display_id}）の新しい初期パスワード: ${r.initial_password}（${m || '本人に伝えてください'}。次回ログイン時に変更を求められます。この表示を消すと再表示できません）`
     await load()
-    shown[u.id] = true
   } catch (e) {
     error.value = e.message
   }
@@ -618,7 +613,7 @@ onMounted(load)
         <p v-else-if="mailResult(issued.mail)" class="error">{{ mailResult(issued.mail) }}（本人に直接伝えてください）</p>
         <p v-else class="muted">本人に伝えてください。初回ログイン時に変更を求められます。</p>
       </div>
-      <p class="muted">初期パスワードは本人が変更するまで、ユーザー一覧の「表示」から確認できます。</p>
+      <p class="muted">初期パスワードはこの画面を離れると再表示できません（v0.7 からハッシュで保存）。本人に伝えるか、メールで送ってください。</p>
     </div>
 
     <div v-show="activeTab === 'users'" class="panel import-panel">
@@ -645,6 +640,7 @@ onMounted(load)
       </form>
       <p v-if="importError" class="error" role="alert" style="margin-top: 10px">{{ importError }}</p>
       <div v-if="imported.length" class="table-wrap" style="margin-top: 12px">
+        <p class="muted">初期パスワードはこの画面を離れると再表示できません（v0.7 からハッシュで保存）。本人に伝えるか、メールで送ってください。</p>
         <table>
           <thead>
             <tr><th>ID</th><th>名前</th><th>メール</th><th>初期パスワード</th><th>メール送信</th></tr>
@@ -716,7 +712,7 @@ onMounted(load)
         </div>
       </div>
       <div v-if="bulkResult" class="table-wrap bulk-result">
-        <div class="row"><strong>{{ ACTION_LABEL[bulkResult.action] }}の結果</strong><button type="button" class="secondary small" @click="bulkResult = null">閉じる</button></div>
+        <div class="row"><strong>{{ ACTION_LABEL[bulkResult.action] }}の結果</strong><span v-if="bulkResult.action === 'reset'" class="muted">初期パスワードはこの画面を離れると再表示できません（v0.7 からハッシュで保存）。本人に伝えるか、メールで送ってください。</span><button type="button" class="secondary small" @click="bulkResult = null">閉じる</button></div>
         <table>
           <thead><tr><th>ID</th><th>名前</th><th>結果</th><th v-if="bulkResult.action === 'reset'">新しい初期パスワード</th><th v-if="bulkResult.action === 'reset'">メール</th></tr></thead>
           <tbody>
@@ -747,7 +743,6 @@ onMounted(load)
               <th>ID</th>
               <th>名前</th>
               <th>状態</th>
-              <th>初期パスワード</th>
               <th>使えるチャンネル</th>
               <th>管理者</th>
               <th>無効化</th>
@@ -755,7 +750,7 @@ onMounted(load)
             </tr>
           </thead>
           <tbody>
-            <tr v-if="!filteredUsers.length"><td colspan="9" class="muted">該当するユーザーはいません</td></tr>
+            <tr v-if="!filteredUsers.length"><td colspan="8" class="muted">該当するユーザーはいません</td></tr>
             <tr v-for="u in filteredUsers" :key="u.id" :class="{ 'row-selected': selected[u.id] }">
               <td class="sel-cell">
                 <input
@@ -801,16 +796,6 @@ onMounted(load)
                 <span v-if="u.disabled" class="status-chip">無効</span>
                 <span v-else-if="u.must_change" class="status-chip warning">初期パスワード</span>
                 <span v-else class="status-chip success"><UiIcon name="check" />有効</span>
-              </td>
-              <td class="nowrap">
-                <template v-if="u.initial_password">
-                  <code v-if="shown[u.id]">{{ u.initial_password }}</code>
-                  <span v-else class="muted">••••••••••</span>
-                  <button class="secondary small" @click="shown[u.id] = !shown[u.id]">
-                    {{ shown[u.id] ? '隠す' : '表示' }}
-                  </button>
-                </template>
-                <span v-else class="muted">変更済み</span>
               </td>
               <td class="ch-cell">
                 <template v-if="editing[u.id]">

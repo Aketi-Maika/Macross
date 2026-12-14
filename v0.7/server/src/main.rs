@@ -3,6 +3,7 @@
 //!
 //! 使い方: macross [--config Macross.yaml]
 //!         macross [--config Macross.yaml] reset-superuser   … 0000 のパスワードをリセット（サーバ停止中に実行）
+//!         macross hash-password [--generate]                  … 0000 用のパスワードのハッシュを作る（Secret・ConfigMap に書く。v0.7）
 
 mod api;
 mod audit;
@@ -10,6 +11,7 @@ mod client;
 mod config;
 mod geocode;
 mod gnss;
+mod limiter;
 mod janus;
 mod mail;
 mod media;
@@ -47,6 +49,10 @@ pub struct AppState {
     /// 操作履歴（data/audit/YYYY-MM.csv）
     pub audit: audit::Audit,
     pub metrics: Arc<metrics::Metrics>,
+    /// ログインの試行制限（v0.7）
+    pub limiter: limiter::Limiter,
+    /// パスワードの照合・ハッシュ化（Argon2）の同時実行の上限（limits.login_concurrency。v0.7）
+    pub argon2: tokio::sync::Semaphore,
 }
 
 #[tokio::main]
@@ -57,8 +63,13 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    if std::env::args().any(|a| a == "hash-password") {
+        return hash_password_cli();
+    }
+
     let config_path = config_path_from_args();
     let cfg = config::load(&config_path)?;
+    let login_concurrency = cfg.limits.login_concurrency;
     tracing::info!("設定ファイル: {}", config_path.display());
     // コンテナ内のパスではなく、ホスト側で編集するファイルの場所を表示する（docker-compose.yml で指定）
     let config_path_display =
@@ -120,6 +131,8 @@ async fn main() -> anyhow::Result<()> {
         mailer,
         audit: audit::Audit::open(data_dir.join("audit"))?,
         metrics,
+        limiter: limiter::Limiter::default(),
+        argon2: tokio::sync::Semaphore::new(login_concurrency),
     });
     tts::spawn_worker(state.clone(), tts_rx);
     spawn_room_setup(state.clone());
@@ -187,7 +200,8 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("{listen} で待ち受けできません"))?;
     tracing::info!("Macross v0.7 を起動しました: http://{listen}");
-    axum::serve(listener, app).await?;
+    // ログインの試行制限で送信元を見分けるため、接続元のアドレスを受け取る
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
@@ -225,6 +239,28 @@ fn reset_superuser(cfg: &config::Config) -> anyhow::Result<()> {
     let pw = users.reset_password(&users.superuser_id())?;
     println!("スーパーユーザー（{}）の新しい初期パスワード: {pw}", users::SUPERUSER_ID);
     println!("ログイン後にパスワードの変更を求められます。");
+    Ok(())
+}
+
+/// `macross hash-password [--generate]`: 0000 用のパスワードのハッシュ（強めの Argon2id）を表示する。
+/// --generate なら 24 文字のパスワードを作って一緒に表示する。付けなければ標準入力の 1 行目をパスワードにする
+fn hash_password_cli() -> anyhow::Result<()> {
+    let generate = std::env::args().any(|a| a == "--generate");
+    let password = if generate {
+        users::generate_strong_password()
+    } else {
+        eprintln!("パスワードを入力して Enter（12 文字以上）:");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    };
+    anyhow::ensure!(password.chars().count() >= 12, "パスワードは 12 文字以上にしてください");
+    let hash = users::hash_password_strong(&password)?;
+    if generate {
+        println!("パスワード: {password}");
+        println!("（このパスワードは保存されません。パスワード管理ソフトなどに控えてください）");
+    }
+    println!("ハッシュ:   {hash}");
     Ok(())
 }
 

@@ -177,11 +177,15 @@ pub struct Member<'a> {
     pub superuser: bool,
     /// 使えるチャンネル（None = すべて）
     pub allowed: Option<Vec<u32>>,
+    /// ログインセッション（トークンの SHA-256）。ログアウト・パスワード変更で、この接続だけを切るのに使う（v0.7）
+    pub session: &'a str,
 }
 
 struct Client {
     /// 内部用 ID
     user_id: String,
+    /// ログインセッション（トークンの SHA-256）
+    session: String,
     /// 表示用 ID（画面・録音・位置の記録に出す）
     display_id: String,
     name: String,
@@ -408,6 +412,7 @@ impl Radio {
             conn,
             Client {
                 user_id: m.user_id.into(),
+                session: m.session.into(),
                 display_id: m.display_id.into(),
                 name: m.name.into(),
                 admin: m.admin,
@@ -456,6 +461,22 @@ impl Radio {
     pub fn kick_user(&self, user_id: &str, reason: &str) {
         let inner = self.inner.lock().unwrap();
         for c in inner.clients.values().filter(|c| c.user_id == user_id) {
+            let _ = c.tx.send(ServerMsg::Hangup { reason: reason.into(), retry: false });
+        }
+    }
+
+    /// そのセッション（ログアウトしたブラウザ）の無線ページを切断する（v0.7）
+    pub fn kick_session(&self, session: &str, reason: &str) {
+        let inner = self.inner.lock().unwrap();
+        for c in inner.clients.values().filter(|c| c.session == session) {
+            let _ = c.tx.send(ServerMsg::Hangup { reason: reason.into(), retry: false });
+        }
+    }
+
+    /// そのユーザの無線ページを、keep のセッション以外すべて切断する（本人のパスワード変更時。v0.7）
+    pub fn kick_user_except_session(&self, user_id: &str, keep: &str, reason: &str) {
+        let inner = self.inner.lock().unwrap();
+        for c in inner.clients.values().filter(|c| c.user_id == user_id && c.session != keep) {
             let _ = c.tx.send(ServerMsg::Hangup { reason: reason.into(), retry: false });
         }
     }

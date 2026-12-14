@@ -63,20 +63,19 @@ async function enterAsGuest() {
         <div class="form-actions">
           <button type="submit" :disabled="busy">{{ busy ? '入室中…' : '入室する' }}</button>
         </div>
-        <p class="muted auth-note">満員（接続の上限）のときは入室できません。</p>
+        <p class="muted auth-note">入室するたびに新しい ID が発行されます。同じ ID で入り直したいときは、入室後に「パスワード変更」でパスワードを決めておいてください。満員（接続の上限）のときは入室できません。</p>
       </form>
       <form class="panel auth-panel" @submit.prevent="submit">
         <div class="auth-intro"><span v-if="!openEntry" class="auth-symbol"><UiIcon name="radio" /></span><h1>ログイン</h1><p class="muted">IDとパスワードを入力してください</p></div>
         <label for="id">ID</label>
         <input id="id" v-model="id" autocomplete="username" inputmode="numeric" placeholder="例: 0001-0012（イベント ID-番号）" required />
         <label for="pw">パスワード</label>
-        <div class="password-field"><input id="pw" v-model="password" :type="showPassword ? 'text' : 'password'" autocomplete="current-password" :required="!openEntry" /><button type="button" :aria-label="showPassword ? 'パスワードを隠す' : 'パスワードを表示'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><UiIcon name="eye" /></button></div>
+        <div class="password-field"><input id="pw" v-model="password" :type="showPassword ? 'text' : 'password'" autocomplete="current-password" required /><button type="button" :aria-label="showPassword ? 'パスワードを隠す' : 'パスワードを表示'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><UiIcon name="eye" /></button></div>
         <div class="form-actions">
           <button type="submit" :disabled="busy">{{ busy ? 'ログイン中…' : 'ログイン' }}</button>
         </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <p v-if="openEntry" class="muted auth-note">一般の ID はパスワードを空欄のままログインできます。管理者・スーパーユーザーはパスワードが必要です。</p>
-        <p v-else class="muted auth-note">初回ログイン後にパスワードを変更します。</p>
+        <p class="muted auth-note">初回ログイン後にパスワードを変更します。<template v-if="openEntry">パスワードを決めていない ID には、パスワードなしではログインできません（上の「入室する」を使ってください）。</template></p>
       </form>
     </div>
   </div>

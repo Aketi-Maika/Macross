@@ -26,9 +26,8 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct DemoCfg {
-    /// true なら、接続上限（limits.max_connections）に達していない間は一般ユーザーがパスワードなしで入室できる
-    /// （ゲストとして ID を自動発行する・既存の一般 ID をパスワード空欄でログインする）。
-    /// スーパーユーザー（0000）と管理者は常にパスワードが必要
+    /// true なら、接続上限（limits.max_connections）に達していない間は、新しいゲスト ID を自動発行して
+    /// パスワードなしで入室できる。既存の ID（ゲストを含む）には常にパスワードが必要（v0.7 から）
     pub open_entry: bool,
     /// パスワードなしの入室で自動発行するゲスト ID の上限（同じ人が何度も押して ID が増え続けないように）
     pub max_guests: usize,
@@ -78,11 +77,14 @@ impl Default for ServerCfg {
 pub struct LimitsCfg {
     /// 最大同時接続数
     pub max_connections: usize,
+    /// パスワードの照合・ハッシュ化（Argon2。1 回数十ミリ秒・約 19MiB）を同時に何件まで行うか（v0.7）。
+    /// 超えた分は最大 3 秒待ち、空かなければ「混み合っています」（HTTP 429）で断る
+    pub login_concurrency: usize,
 }
 
 impl Default for LimitsCfg {
     fn default() -> Self {
-        Self { max_connections: 100 }
+        Self { max_connections: 100, login_concurrency: 2 }
     }
 }
 
@@ -351,5 +353,12 @@ pub fn load(path: &Path) -> anyhow::Result<Config> {
     if let Ok(dir) = std::env::var("MACROSS_WEB_DIR") {
         cfg.server.web_dir = dir.into();
     }
+    // 0000 のパスワードのハッシュは、環境変数（Kubernetes では Secret から渡す）を Macross.yaml より優先する（v0.7）
+    if let Ok(h) = std::env::var("MACROSS_SUPERUSER_PASSWORD_HASH") {
+        if !h.trim().is_empty() {
+            cfg.superuser.password_hash = h.trim().to_string();
+        }
+    }
+    cfg.limits.login_concurrency = cfg.limits.login_concurrency.max(1);
     Ok(cfg)
 }

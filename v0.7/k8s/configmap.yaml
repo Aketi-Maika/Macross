@@ -1,4 +1,4 @@
-# Macross v0.6.5 の設定（Macross.yaml）。CloudNative Days OSS Showcase 用
+# Macross v0.7 の設定（Macross.yaml）。CloudNative Days OSS Showcase 用
 # このファイルは公開リポジトリに置かれ、誰でも読める。パスワード・SMTP のパスワードなどは書かない
 # （0000 のパスワードはハッシュだけを書く。パスワードそのものは管理者だけが持つ）
 apiVersion: v1
@@ -18,6 +18,7 @@ data:
 
     limits:
       max_connections: 50            # 展示の CPU（Janus は 1.5 コアまで）で確実に動く人数
+      login_concurrency: 2           # パスワードの照合（Argon2）を同時に行う数（v0.7。server の CPU は 1 コアまで）
 
     channels:
       room_base: 1001
@@ -57,12 +58,16 @@ data:
       name: "スーパーユーザー"
       furigana: ""
       email: ""
-      # 0000 のパスワードの Argon2id ハッシュ（クラスタを作り直しても同じパスワードでログインできる）
+      # 0000 のパスワードの Argon2id ハッシュ（クラスタを作り直しても同じパスワードでログインできる）。
+      # ★ここは誰でも読めるので、推測できない長いパスワードのハッシュにする（v0.7）:
+      #   macross hash-password --generate   → 24 文字のパスワードと、強めの Argon2id（m=65536,t=3）のハッシュを出す
+      #   Secret macross-superuser（app.yaml）があれば、そちらが優先される
+      # ★下の値は v0.6.5 から使っている古いハッシュ。運用者が新しいハッシュに差し替えること
       password_hash: "$argon2id$v=19$m=19456,t=2,p=1$kc6xN+Dv+sx/Ia0VpHgOBQ$fJuo4Py8jCeYL8hmhaxVi/bN3BN7OWT7MC4AfQ0Qni8"
 
     mail:
       # 展示の環境では外への通信が 80・443 番だけなので SMTP（587・465）は届かない。
-      # 初期パスワードは管理画面のユーザー一覧で確認できる
+      # 初期パスワードは ID の発行・リセットの直後に管理画面に 1 回だけ表示される（v0.7 からハッシュで保存し、再表示はできない）
       default_from: "unit_genesis-aerial@macross.build-maika.jp"
       default_from_name: "Macross"
       smtp_host: "www2835.sakura.ne.jp"
@@ -87,8 +92,8 @@ data:
       enabled: false
 
     demo:
-      # 接続上限（limits.max_connections）に達していなければ、一般ユーザーはパスワードなしで入室できる
-      # （ログイン画面の「入室する」で ID を自動発行・既存の一般 ID はパスワード空欄でログイン）。
-      # スーパーユーザー（0000）と管理者は常にパスワードが必要
+      # 接続上限（limits.max_connections）に達していなければ、ログイン画面の「入室する」で
+      # 新しいゲスト ID を自動発行して入室できる（同じ送信元から 10 分に 5 件まで）。
+      # 既存の ID（ゲストを含む）には常にパスワードが必要（v0.7）
       open_entry: true
       max_guests: 1000

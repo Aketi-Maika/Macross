@@ -24,6 +24,8 @@ pub struct Metrics {
     pub recordings_silent_total: AtomicU64,
     pub login_success_total: AtomicU64,
     pub login_failure_total: AtomicU64,
+    /// 試行制限・混雑で断ったログイン（v0.7）
+    pub login_rate_limited_total: AtomicU64,
     /// チャンネル名 → (PTT 回数, 読み上げ回数)
     per_channel: Mutex<BTreeMap<String, (u64, u64)>>,
 }
@@ -118,9 +120,11 @@ pub async fn handler(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     metric(&mut out, "macross_recordings_bytes", "gauge", "録音フォルダの使用量（バイト）", rec_bytes);
     let _ = writeln!(
         out,
-        "# HELP macross_logins_total ログイン試行回数\n# TYPE macross_logins_total counter\nmacross_logins_total{{result=\"success\"}} {}\nmacross_logins_total{{result=\"failure\"}} {}",
+        "# HELP macross_logins_total ログイン試行回数\n# TYPE macross_logins_total counter\nmacross_logins_total{{result=\"success\"}} {}\nmacross_logins_total{{result=\"failure\"}} {}
+macross_logins_total{{result=\"rate_limited\"}} {}",
         m.login_success_total.load(Relaxed),
-        m.login_failure_total.load(Relaxed)
+        m.login_failure_total.load(Relaxed),
+        m.login_rate_limited_total.load(Relaxed)
     );
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], out)
 }

@@ -11,36 +11,48 @@ use crate::users::{random_token, AuthUser, LoginError, UserView, SUPERUSER_ID};
 use crate::audit::Target;
 use crate::AppState;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{async_trait, Json};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const COOKIE: &str = "macross_session";
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(StatusCode, String, Option<u64>);
 
 impl ApiError {
+    fn new(code: StatusCode, msg: impl Into<String>) -> Self {
+        Self(code, msg.into(), None)
+    }
+    /// 試行制限・混雑（HTTP 429。Retry-After に待つ秒数を付ける）
+    fn too_many(msg: impl Into<String>, wait: Duration) -> Self {
+        Self(StatusCode::TOO_MANY_REQUESTS, msg.into(), Some(wait.as_secs().max(1)))
+    }
     fn bad(msg: impl Into<String>) -> Self {
-        Self(StatusCode::BAD_REQUEST, msg.into())
+        Self::new(StatusCode::BAD_REQUEST, msg)
     }
     fn unauthorized() -> Self {
-        Self(StatusCode::UNAUTHORIZED, "ログインしてください".into())
+        Self::new(StatusCode::UNAUTHORIZED, "ログインしてください")
     }
     fn forbidden(msg: impl Into<String>) -> Self {
-        Self(StatusCode::FORBIDDEN, msg.into())
+        Self::new(StatusCode::FORBIDDEN, msg)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
+        let mut res = (self.0, Json(json!({ "error": self.1 }))).into_response();
+        if let Some(secs) = self.2 {
+            res.headers_mut().insert(header::RETRY_AFTER, secs.into());
+        }
+        res
     }
 }
 
@@ -51,6 +63,28 @@ impl From<anyhow::Error> for ApiError {
 }
 
 type ApiResult<T> = Result<T, ApiError>;
+
+/// 送信元の IP（試行制限に使う）。サーバは Caddy の後ろで待ち受けるので、Caddy が付ける X-Real-IP を使う。
+/// ただし接続元がこのマシン（ループバック）のときだけ信じる（直接公開した構成でヘッダを偽装されないように）
+fn client_ip(peer: SocketAddr, headers: &HeaderMap) -> String {
+    if peer.ip().is_loopback() {
+        if let Some(ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()) {
+            return ip.to_string();
+        }
+    }
+    peer.ip().to_string()
+}
+
+/// Argon2 の同時実行の枠を取る（3 秒待っても空かなければ 429）
+async fn argon2_permit(st: &AppState) -> ApiResult<tokio::sync::SemaphorePermit<'_>> {
+    match tokio::time::timeout(Duration::from_secs(3), st.argon2.acquire()).await {
+        Ok(Ok(p)) => Ok(p),
+        _ => {
+            Metrics::inc(&st.metrics.login_rate_limited_total);
+            Err(ApiError::too_many("ただいま混み合っています。少し待ってからもう一度お試しください", Duration::from_secs(5)))
+        }
+    }
+}
 
 /// ログイン中ユーザ（無効化されたユーザは弾く）
 pub struct CurrentUser(pub AuthUser);
@@ -132,37 +166,47 @@ pub struct LoginReq {
 
 pub async fn login(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     jar: CookieJar,
     Json(req): Json<LoginReq>,
 ) -> ApiResult<(CookieJar, Json<AuthUser>)> {
-    // Argon2 の計算は重いので、通信を処理するスレッドを塞がないよう別スレッドで行う
-    let st2 = st.clone();
     let (login_id, password) = (req.id.trim().to_string(), req.password.clone());
-    let result = if password.is_empty() && st.cfg.demo.open_entry {
-        // デモ: 一般ユーザーはパスワードなしで入室できる（接続上限まで。管理者・0000 は除く）
-        let r = st.users.enter_without_password(&login_id);
-        if let Ok(u) = &r {
-            if st.radio.is_full(Some(&u.id)) {
-                return Err(full_error(&st));
-            }
-        }
-        r
-    } else {
-        tokio::task::spawn_blocking(move || st2.users.authenticate(&login_id, &password))
-            .await
-            .map_err(|e| ApiError::bad(format!("ログイン処理に失敗しました: {e}")))?
-    };
+    // 既存の ID には必ずパスワードを求める（デモでパスワードなしで入れるのは、新しいゲスト ID の発行だけ。v0.7）
+    if password.is_empty() {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "パスワードを入力してください"));
+    }
+    // 試行制限（送信元 IP・アカウント）。止めている間は Argon2 を計算せずに断る
+    let ip = client_ip(peer, &headers);
+    let account = st.users.internal_id_of(&login_id).unwrap_or_else(|| crate::limiter::account_key(&login_id));
+    if let Err(wait) = st.limiter.check_login(&ip, &account, Instant::now()) {
+        Metrics::inc(&st.metrics.login_rate_limited_total);
+        tracing::warn!("ログインの試行制限: ip={ip} id={login_id}（あと {} 秒）", wait.as_secs());
+        return Err(ApiError::too_many(
+            format!("ログインの失敗が続いたため、しばらくログインできません。{} 秒ほど待ってからお試しください", wait.as_secs().max(1)),
+            wait,
+        ));
+    }
+    // Argon2 の計算は重いので、同時に動かす数を絞り、通信を処理するスレッドを塞がないよう別スレッドで行う
+    let permit = argon2_permit(&st).await?;
+    let st2 = st.clone();
+    let id2 = login_id.clone();
+    let result = tokio::task::spawn_blocking(move || st2.users.authenticate(&id2, &password))
+        .await
+        .map_err(|e| ApiError::bad(format!("ログイン処理に失敗しました: {e}")))?;
+    drop(permit);
     let user = match result {
         Ok(u) => {
             Metrics::inc(&st.metrics.login_success_total);
+            st.limiter.login_succeeded(&account);
             u
         }
         Err(e) => {
             Metrics::inc(&st.metrics.login_failure_total);
+            st.limiter.login_failed(&ip, &account, Instant::now());
             tokio::time::sleep(Duration::from_millis(500)).await;
             return Err(match e {
-                LoginError::NeedsPassword => ApiError(StatusCode::UNAUTHORIZED, "この ID はパスワードが必要です".into()),
-                LoginError::Invalid => ApiError(StatusCode::UNAUTHORIZED, "ID またはパスワードが違います".into()),
+                LoginError::Invalid => ApiError::new(StatusCode::UNAUTHORIZED, "ID またはパスワードが違います"),
                 LoginError::Disabled => ApiError::forbidden("この ID は無効化されています"),
             });
         }
@@ -174,7 +218,7 @@ pub async fn login(
 }
 
 fn full_error(st: &AppState) -> ApiError {
-    ApiError(
+    ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
         format!("ただいま満員です（{} 人）。パスワードなしでは入室できません。しばらく待つか、ID とパスワードでログインしてください", st.cfg.limits.max_connections),
     )
@@ -189,6 +233,8 @@ pub struct GuestReq {
 /// デモ: パスワードなしで入室する（一般 ID を自動発行してログイン）。接続上限に達していれば断る
 pub async fn guest(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     jar: CookieJar,
     Json(req): Json<GuestReq>,
 ) -> ApiResult<(CookieJar, Json<AuthUser>)> {
@@ -197,6 +243,16 @@ pub async fn guest(
     }
     if st.radio.is_full(None) {
         return Err(full_error(&st));
+    }
+    // 同じ送信元から ID を作り続けられないようにする
+    let ip = client_ip(peer, &headers);
+    if let Err(wait) = st.limiter.check_guest(&ip, Instant::now()) {
+        Metrics::inc(&st.metrics.login_rate_limited_total);
+        tracing::warn!("ゲスト入室の制限: ip={ip}（あと {} 秒）", wait.as_secs());
+        return Err(ApiError::too_many(
+            format!("短い間に何度も入室しています。{} 秒ほど待ってからお試しください", wait.as_secs().max(1)),
+            wait,
+        ));
     }
     let user = st.users.create_guest(&req.name, st.cfg.demo.max_guests).map_err(|e| ApiError::bad(e.to_string()))?;
     Metrics::inc(&st.metrics.login_success_total);
@@ -210,6 +266,7 @@ pub async fn guest(
 pub async fn logout(State(st): State<Arc<AppState>>, jar: CookieJar) -> (CookieJar, StatusCode) {
     if let Some(c) = jar.get(COOKIE) {
         st.sessions.remove(c.value());
+        st.radio.kick_session(&crate::sessions::hash(c.value()), "ログアウトしました");
     }
     (jar.remove(Cookie::build((COOKIE, "")).path("/")), StatusCode::NO_CONTENT)
 }
@@ -242,14 +299,21 @@ pub struct PasswordReq {
 
 pub async fn change_password(
     State(st): State<Arc<AppState>>,
+    jar: CookieJar,
     CurrentUser(u): CurrentUser,
     Json(req): Json<PasswordReq>,
 ) -> ApiResult<Json<AuthUser>> {
+    let permit = argon2_permit(&st).await?;
     let st2 = st.clone();
     let id = u.id.clone();
     tokio::task::spawn_blocking(move || st2.users.change_password(&id, &req.current, &req.new))
         .await
         .map_err(|e| ApiError::bad(format!("パスワード変更に失敗しました: {e}")))??;
+    drop(permit);
+    // 変更した端末（いまのセッション）だけを残し、ほかの端末のログインと無線の接続は切る（v0.7）
+    let keep = jar.get(COOKIE).map(|c| crate::sessions::hash(c.value())).unwrap_or_default();
+    st.sessions.remove_user_except(&u.id, Some(&keep));
+    st.radio.kick_user_except_session(&u.id, &keep, "パスワードが変更されたため、もう一度ログインしてください");
     let user = st.users.get(&u.id).ok_or_else(ApiError::unauthorized)?;
     Ok(Json(user))
 }
@@ -377,7 +441,7 @@ pub async fn create_user(
     AdminUser(admin): AdminUser,
     Json(req): Json<CreateUserReq>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let (id, disp, password) = st.users.create_user(&req.event, &req.name, &req.furigana, &req.email, &admin)?;
+    let (id, disp, password) = tokio::task::block_in_place(|| st.users.create_user(&req.event, &req.name, &req.furigana, &req.email, &admin))?;
     let detail = if req.email.trim().is_empty() { String::new() } else { format!("メール {}", req.email.trim()) };
     st.audit.log(&admin, "ID 発行", Some(Target { uid: &id, id: &disp, name: req.name.trim() }), &detail);
     let mail = mail_password(&st, &disp, req.name.trim(), &req.email, &password, false, req.send_mail).await;
@@ -420,9 +484,7 @@ pub async fn import_users(
 ) -> ApiResult<Json<serde_json::Value>> {
     // 失敗した理由をログにも残す（画面のエラー表示を見落としても、あとで確かめられるように）
     let rows = users::parse_import(&req.csv).inspect_err(|e| st.audit.log(&admin, "CSV 登録（失敗）", None, &format!("{e:#}")))?;
-    let created = st
-        .users
-        .create_users(&req.event, &rows, &admin)
+    let created = tokio::task::block_in_place(|| st.users.create_users(&req.event, &rows, &admin))
         .inspect_err(|e| st.audit.log(&admin, "CSV 登録（失敗）", None, &format!("{e:#}")))?;
     st.audit.log(
         &admin,
@@ -600,7 +662,7 @@ pub async fn reset_password(
         )));
     }
     check_target(&st, &admin, &id)?;
-    let password = st.users.reset_password(&id)?;
+    let password = tokio::task::block_in_place(|| st.users.reset_password(&id))?;
     st.sessions.remove_user(&id);
     st.radio.kick_user(&id, "パスワードがリセットされたため、もう一度ログインしてください");
     let disp = st.users.display_of(&id);
@@ -724,7 +786,7 @@ pub async fn geocode(
 /// 位置の記録（GNSS ログ）の CSV をダウンロード（/api/admin/gnss/2026-11-14.csv）
 pub async fn gnss_csv(State(st): State<Arc<AppState>>, _: AdminUser, Path(file): Path<String>) -> ApiResult<Response> {
     let date = file.strip_suffix(".csv").unwrap_or(&file);
-    let path = st.gnss.file_of(date).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "その日の記録はありません".into()))?;
+    let path = st.gnss.file_of(date).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "その日の記録はありません"))?;
     let bytes = tokio::fs::read(&path).await.map_err(|e| ApiError::bad(e.to_string()))?;
     let name = format!("macross_gnss_{date}.csv");
     Ok((
@@ -856,7 +918,7 @@ pub async fn bulk_users(
         _ => {
             // reset: パスワードを発行してログアウトさせ、メールはあとで順に送る
             for u in &targets {
-                let password = st.users.reset_password(&u.id)?;
+                let password = tokio::task::block_in_place(|| st.users.reset_password(&u.id))?;
                 st.sessions.remove_user(&u.id);
                 st.radio.kick_user(&u.id, "パスワードがリセットされたため、もう一度ログインしてください");
                 mails.push((u.id.clone(), u.display_id.clone(), u.name.clone(), u.email.clone(), password));
@@ -989,7 +1051,7 @@ pub async fn audit_search(
 /// 操作履歴の CSV（月ごと）をダウンロード
 pub async fn audit_csv(State(st): State<Arc<AppState>>, _: AdminUser, Path(file): Path<String>) -> ApiResult<Response> {
     let month = file.strip_suffix(".csv").unwrap_or(&file);
-    let path = st.audit.file_of(month).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "その月の操作履歴はありません".into()))?;
+    let path = st.audit.file_of(month).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "その月の操作履歴はありません"))?;
     let body = std::fs::read(&path).map_err(|e| ApiError::bad(e.to_string()))?;
     Ok((
         [
@@ -1005,6 +1067,8 @@ pub async fn auth_admin(_: AdminUser) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-pub async fn ws(State(st): State<Arc<AppState>>, ActiveUser(u): ActiveUser, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| crate::client::run(st, u, socket))
+pub async fn ws(State(st): State<Arc<AppState>>, jar: CookieJar, ActiveUser(u): ActiveUser, ws: WebSocketUpgrade) -> Response {
+    // ActiveUser を通っているので Cookie は必ずある。そのセッションに接続を結びつける（ログアウト・期限切れで切る）
+    let session = jar.get(COOKIE).map(|c| crate::sessions::hash(c.value())).unwrap_or_default();
+    ws.on_upgrade(move |socket| crate::client::run(st, u, session, socket))
 }

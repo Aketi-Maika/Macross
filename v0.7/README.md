@@ -8,6 +8,13 @@ v0.6.5（Kubernetes / OSS Showcase で動かせる版）に、**ヘッドホン�
 |---|---|
 | ヘッドホンの再生ボタンで話す | Bluetooth・有線のヘッドホン（イヤホン）の再生ボタン、ロック画面の再生/一時停止で PTT を操作できる。Web ではボタンの押し始めと離した瞬間が分からず、スマホでは長押しが OS の音声アシスタント（Siri・Google アシスタント）に使われてブラウザに届かないため、**一押しで送信開始、もう一押しで停止**（許可で高い音、停止で中くらいの音、発言枠がいっぱいなら低い音）。止め忘れたら 30 秒で自動停止。PC のメディアキー（再生/一時停止）は押下と解放が届くので、画面のボタンと同じく **押している間だけ送信**。LR受聴のときは左 (L) のチャンネルに送る（Space キーと同じ）。これまでロック画面の一時停止は「受信音を消す」だったが、v0.7 から PTT に変わった |
 | ライセンス | CPAL-1.0 を付けた（[LICENSE](LICENSE)、下の「ライセンス」）。全ページの下部に帰属表示（著作権・フレーズ・URL・ライセンスへのリンク）を出す。ソースの先頭に `SPDX-License-Identifier: CPAL-1.0` |
+| ログインの試行制限 | 送信元 IP ごと（5 分で 10 回失敗したら止める）とアカウントごと（5 回続けて失敗したら 1 分、その後は失敗のたびに倍・最大 15 分。成功で戻る）に止め、止めている間は HTTP 429（`Retry-After` 付き）を返す。パスワードの照合（Argon2）は同時に `limits.login_concurrency` 件（既定 2）までで、3 秒待っても空かなければ「混み合っています」。ゲスト ID の発行も送信元ごとに 10 分で 5 件まで。送信元の IP は Caddy が `X-Real-IP` で渡す（Kubernetes では Gateway の `X-Forwarded-For`、Cloudflare Tunnel では `Cf-Connecting-IP` から取る）。Prometheus の `macross_logins_total{result="rate_limited"}` で数えられる |
+| デモ入室は新しいゲスト ID だけ | `demo.open_entry` でパスワードなしで入れるのは「入室する」で新しいゲスト ID を発行するときだけになった。**既存の ID（ゲストを含む）には常にパスワードが必要**（v0.6.5 では既存の一般 ID にパスワード空欄でログインでき、ID を知っている人が本人になりすませた）。同じ ID で入り直したいゲストは、入室後に「パスワード変更」でパスワードを決めておく |
+| パスワード変更で他の端末をログアウト | 本人がパスワードを変えると、変更した端末以外のログインと無線の接続をすべて切る（盗まれた Cookie を使えなくする）。管理者によるリセット・無効化は今までどおり全端末を切る |
+| 無線の接続をログインに結びつける | 無線（WebSocket）の接続を、開いたときのログインセッションに結びつけた。ログアウトするとその端末の無線もすぐ切れ、25 秒ごとの確認でログインの期限切れ・無効化・パスワードの変更も反映する（自動再接続はしない）。無線を使っている間はログインの期限を延ばす |
+| 初期パスワードはハッシュで保存 | 初期パスワードは `credentials.json` に Argon2 のハッシュ（`initial_hash`）だけを保存し、平文は発行・リセットの直後に管理画面に 1 回だけ表示する（ユーザー一覧からの再表示はなくなった）。`users.csv` の「初期パスワード」列は空で書く。**v0.6.5 以前の `users.csv` にある平文は、起動時に自動でハッシュに移し、データフォルダの `users.csv.before-*` からも消す**（下の「保存されるデータ」） |
+| 0000 のパスワードのハッシュ | 環境変数 `MACROSS_SUPERUSER_PASSWORD_HASH`（Kubernetes では Secret `macross-superuser`）があれば `superuser.password_hash` より優先する。`macross hash-password --generate` で 24 文字のパスワードと強めの Argon2id（m=64MiB, t=3）のハッシュを作れる（下の「0000 のパスワードのハッシュを作る」） |
+| テスト（CI） | `.github/workflows/v0.7-test.yml` で、`v0.7/` が変わるたびにサーバの単体テスト（`cargo test --locked`）、画面のビルド、`npm audit` を実行する。Rust の依存の脆弱性検査（`cargo audit`）はまだ行っていない |
 
 ## ライセンス
 
@@ -296,6 +303,24 @@ sudo docker compose logs server | grep スーパーユーザー
 
 表示された ID `0000` と初期パスワードでログインし、新しいパスワードを設定する。表示名は管理画面のユーザー一覧で名前の横の「変更」から変えられる。
 
+### 0000 のパスワードのハッシュを作る（v0.7）
+
+設定ファイルが公開される環境（OSS Showcase の ConfigMap など）では、0000 のパスワードを **推測できない長いもの** にし、そのハッシュだけを書く。
+
+```bash
+# 24 文字のパスワードを作り、パスワードとハッシュを表示する（パスワードはパスワード管理ソフトなどに控える）
+sudo docker compose run --rm --no-deps server macross hash-password --generate
+# 自分で決めたパスワード（12 文字以上）のハッシュを作る（1 行入力して Enter）
+sudo docker compose run --rm --no-deps -T server macross hash-password
+```
+
+- **Kubernetes（自前のクラスタ）**: ハッシュを Secret に入れる。Secret はリポジトリに置かない（Secret の YAML は base64 で、暗号化ではないため）。Secret があれば ConfigMap の `superuser.password_hash` より優先される
+  ```bash
+  kubectl create secret generic macross-superuser --from-literal=password_hash='$argon2id$v=19$m=65536,t=3,p=1$...'
+  ```
+- **OSS Showcase（GitOps でリポジトリの YAML だけが反映される）**: `k8s/configmap.yaml` の `superuser.password_hash` を、`--generate` で作ったハッシュに差し替える。ハッシュは誰でも読めるが、24 文字の乱数のパスワードと強めの Argon2id なら推測は現実的にできない
+- このハッシュが使われるのは **0000 を作るとき（データが空の初回起動）だけ**。すでに動いているサーバでは、0000 でログインして「パスワード変更」で新しいパスワードにし、ConfigMap・Secret も同じパスワードのハッシュに更新しておく（クラスタを作り直したときに使われる）
+
 ### 0000 のパスワードを忘れたとき
 
 管理画面からはリセットできない（ほかの admin に最上位の権限を奪われないように）。サーバで次を実行すると新しい初期パスワードが表示される。
@@ -548,16 +573,20 @@ Janus と Open JTalk は Linux 用のため、ローカルではログイン・�
 
 | ファイル | 内容 |
 |---|---|
-| `data/users.csv` | ID（16 桁 = 内部 ID 8 桁 + イベント ID 4 桁 + 表示 ID 4 桁）, 名前, ふりがな, メールアドレス, 初期パスワード（変更後は空欄になる） |
+| `data/users.csv` | ID（16 桁 = 内部 ID 8 桁 + イベント ID 4 桁 + 表示 ID 4 桁）, 名前, ふりがな, メールアドレス, 初期パスワード（v0.7 からは常に空欄。互換のために列だけ残す）, 登録日時, 登録者 |
 | `data/events.json` | イベント（イベント ID・名前） |
 | `data/audit/YYYY-MM.csv` | 操作履歴: 日時, 操作者ID, 操作者名, 操作者内部ID, 操作, 対象ID, 対象名, 対象内部ID, 内容 |
-| `data/credentials.json` | パスワードハッシュ（Argon2）、admin、無効化フラグ、使えるチャンネル |
+| `data/credentials.json` | パスワードハッシュ（Argon2）、初期パスワードのハッシュ（`initial_hash`。本人が変更するまで）、admin、無効化フラグ、使えるチャンネル |
 | `data/channels.json` | チャンネル一覧（番号・名前・発言枠） |
 | `data/mail.json` | メール設定（SMTP のパスワードを含むため root のみ読み書き可） |
 | `data/sessions.json` | ログインセッション（トークンは SHA-256 のハッシュだけを保存。期限付き） |
 | `data/gnss/YYYY-MM-DD.csv` | 位置の記録（GNSS ログ）: 日時, UNIXミリ秒, ID, 名前, 種別（位置 / PTT / TTS）, チャンネル, 緯度, 経度, 高度, 誤差 |
 | `recordings/<チャンネル名>/*.mp3` | 押下ごとの録音、読み上げ（`_tts.mp3`） |
 | `recordings/<チャンネル名>/index.csv` | 開始・終了時刻、チャンネル、ID、名前、種別（PTT / TTS）、ファイル名、読み上げテキスト、緯度・経度・位置の誤差 |
+
+> **初期パスワードの平文（v0.6.5 以前）**: v0.7 は起動時に `users.csv` の平文の初期パスワードをハッシュに移し、データフォルダの `users.csv.before-*` の初期パスワード列も消す。
+> ただし、**ほかの場所に取ったバックアップ（`macross-data.tgz`・`/opt/macross-v0.*-backup` など）には平文が残っている**ので、v0.7 に移したあとは削除するか、管理者だけが読める場所に移すこと。
+> `users.csv` と `credentials.json` は書き直すたびにサーバの利用者だけが読める権限（600）になる。
 
 ## v0.4 の実機検証（2026-11-12）
 

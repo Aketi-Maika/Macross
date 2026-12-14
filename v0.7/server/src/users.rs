@@ -7,8 +7,9 @@
 //!   - イベント ID: 10 進数 4 桁。イベントごとに管理画面で登録する（data/events.json）。0000 は既定のイベント
 //!   - 表示 ID: 10 進数 4 桁。イベントの中での連番。削除で欠番ができたら「番号を詰める」で付け直す
 //!   ログイン ID は [イベント ID][表示 ID] の 8 桁（画面では 0001-0012 のように表示。先頭の 0 は省略可）
-//! - credentials.json: 内部 ID → パスワードハッシュ(Argon2)・admin・無効化フラグ
-//!   初期パスワードは初回ログイン時の変更後に CSV から消去する。
+//! - credentials.json: 内部 ID → パスワードハッシュ(Argon2)・初期パスワードのハッシュ・admin・無効化フラグ
+//!   v0.7 から初期パスワードもハッシュ（initial_hash）だけを保存する。平文は発行・リセットの応答で 1 回だけ返す。
+//!   users.csv の「初期パスワード」列は互換のために残すが、常に空で書く（v0.6.5 以前の平文は起動時にハッシュへ移す）。
 //! - 0000-0000 はスーパーユーザー（最上位ロール）で固定。起動時に無ければ作る。
 //!   admin 権限は常に有効で、無効化・権限の解除・削除・管理画面からのパスワードリセットはできない。
 //! - 旧形式（4 桁の ID）の users.csv は起動時に変換する（イベント 0000・表示 ID = 旧番号、内部 ID は新しく発行）
@@ -37,7 +38,6 @@ pub struct UserRow {
     pub name: String,
     pub furigana: String,
     pub email: String,
-    pub initial_password: String,
     /// 登録日時・登録者（「0000-0002 前田旺佑 (内部 ID)」）。以前からの ID は空
     pub registered_at: String,
     pub registered_by: String,
@@ -102,7 +102,8 @@ struct CsvRow {
     pub furigana: String,
     #[serde(rename = "メールアドレス")]
     pub email: String,
-    #[serde(rename = "初期パスワード")]
+    /// v0.7 からは常に空で書く（v0.6.5 以前の平文は読み込み時に initial_hash へ移す）
+    #[serde(rename = "初期パスワード", default)]
     pub initial_password: String,
     #[serde(rename = "登録日時", default)]
     pub registered_at: String,
@@ -114,6 +115,9 @@ struct CsvRow {
 pub struct Credential {
     #[serde(default)]
     pub password_hash: Option<String>,
+    /// 初期パスワードのハッシュ（本人が変更するまで。password_hash があればそちらを使う）。v0.7
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_hash: Option<String>,
     #[serde(default)]
     pub admin: bool,
     #[serde(default)]
@@ -167,8 +171,6 @@ pub struct UserView {
     pub must_change: bool,
     /// 使えるチャンネル（None = すべて）
     pub channels: Option<Vec<u32>>,
-    /// 初期パスワード（本人が変更するまで管理画面で確認できる）
-    pub initial_password: Option<String>,
     /// 登録日時・登録者
     pub registered_at: String,
     pub registered_by: String,
@@ -193,8 +195,6 @@ pub struct UserStore {
 const GUEST_REGISTRANT: &str = "（デモ: パスワードなしで入室）";
 
 pub enum LoginError {
-    /// パスワードなしで入ろうとしたが、管理者・スーパーユーザーだった
-    NeedsPassword,
     Invalid,
     Disabled,
 }
@@ -237,6 +237,8 @@ impl UserStore {
         // 16 桁の ID はそのまま分ける。旧形式（4 桁）はイベント 0000・表示 ID = 旧番号、内部 ID = 新しく発行
         let mut migrated = vec![];
         let mut out: Vec<UserRow> = vec![];
+        // v0.6.5 以前の users.csv にある平文の初期パスワード（内部 ID, 平文）。下でハッシュに移す
+        let mut legacy: Vec<(String, String)> = vec![];
         for r in rows {
             let id = r.id.trim().to_string();
             let (internal, display) = if id.len() == 16 && id.is_ascii() && is_internal_id(&id[..8]) && is_key(&id[8..]) {
@@ -249,13 +251,15 @@ impl UserStore {
                 (internal, format!("{DEFAULT_EVENT}{n:04}"))
             };
             anyhow::ensure!(!out.iter().any(|o| o.id == internal || o.display == display), "users.csv の ID「{id}」が重複しています");
+            if !r.initial_password.is_empty() {
+                legacy.push((internal.clone(), r.initial_password));
+            }
             out.push(UserRow {
                 id: internal,
                 display,
                 name: r.name,
                 furigana: r.furigana,
                 email: r.email,
-                initial_password: r.initial_password,
                 registered_at: r.registered_at,
                 registered_by: r.registered_by,
             });
@@ -289,7 +293,26 @@ impl UserStore {
         }
         events.sort_by(|a, b| a.id.cmp(&b.id));
 
+        // 平文の初期パスワードをハッシュへ移す（本人がまだ変更していない人だけ。変更済みなら平文は捨てる）
+        let mut hashed = 0;
+        for (id, plain) in &legacy {
+            let cred = creds.entry(id.clone()).or_default();
+            if cred.password_hash.is_none() && cred.initial_hash.is_none() {
+                cred.initial_hash = Some(hash_password(plain)?);
+                hashed += 1;
+            }
+        }
+
         let store = Self { csv_path, cred_path, events_path, inner: Mutex::new(Inner { rows: out, creds, events }), open_entry: false };
+        if !legacy.is_empty() {
+            // users.csv を「初期パスワード」列が空の形で書き直す
+            store.save(&store.inner.lock().unwrap())?;
+            let scrubbed = scrub_backups(data_dir);
+            tracing::warn!(
+                "users.csv の平文の初期パスワードをハッシュに移しました: {hashed} 人（バックアップ {scrubbed} 個の初期パスワード列も消去）。\
+                 v0.6.5 以前の users.csv を別の場所にも保存していた場合は、そちらも削除してください"
+            );
+        }
         let bootstrap = store.ensure_superuser(su)?;
         Ok((store, bootstrap, migrated))
     }
@@ -304,6 +327,7 @@ impl UserStore {
         }
         let mut inner = self.inner.lock().unwrap();
         let mut created = None;
+        let mut initial_hash = None;
         let mut new_su = false;
         if !inner.rows.iter().any(|r| r.superuser()) {
             new_su = true;
@@ -319,15 +343,17 @@ impl UserStore {
                     name,
                     furigana: su.furigana.trim().into(),
                     email: su.email.trim().into(),
-                    initial_password: password.clone(),
                     registered_at: crate::radio::now_jst().format("%Y-%m-%d %H:%M:%S").to_string(),
                     registered_by: "（サーバの初回起動）".into(),
                 },
             );
             if preset.is_empty() {
+                initial_hash = Some(hash_password(&password)?);
                 created = Some((SUPERUSER_ID.to_string(), password));
             } else {
-                tracing::warn!("スーパーユーザー {SUPERUSER_ID} を作成しました（パスワードは Macross.yaml の superuser.password_hash）");
+                tracing::warn!(
+                    "スーパーユーザー {SUPERUSER_ID} を作成しました（パスワードは環境変数 MACROSS_SUPERUSER_PASSWORD_HASH または Macross.yaml の superuser.password_hash）"
+                );
             }
         }
         let row = inner.rows.iter_mut().find(|r| r.superuser()).unwrap();
@@ -342,6 +368,9 @@ impl UserStore {
         let cred = inner.creds.entry(su_id).or_default();
         if new_su && !preset.is_empty() {
             cred.password_hash = Some(preset.to_string());
+        }
+        if new_su && initial_hash.is_some() {
+            cred.initial_hash = initial_hash;
         }
         cred.admin = true;
         cred.disabled = false;
@@ -358,7 +387,7 @@ impl UserStore {
                 name: r.name.clone(),
                 furigana: r.furigana.clone(),
                 email: r.email.clone(),
-                initial_password: r.initial_password.clone(),
+                initial_password: String::new(),
                 registered_at: r.registered_at.clone(),
                 registered_by: r.registered_by.clone(),
             })?;
@@ -472,20 +501,6 @@ impl UserStore {
         self.open_entry = on;
     }
 
-    /// デモ: 既存の ID でパスワードなしの入室。管理者・スーパーユーザーは NeedsPassword
-    pub fn enter_without_password(&self, login_id: &str) -> Result<AuthUser, LoginError> {
-        let inner = self.inner.lock().unwrap();
-        let row = resolve_login(&inner.rows, login_id).ok_or(LoginError::Invalid)?;
-        let cred = inner.creds.get(&row.id).cloned().unwrap_or_default();
-        if !self.open_entry || row.superuser() || cred.admin {
-            return Err(LoginError::NeedsPassword);
-        }
-        if cred.disabled {
-            return Err(LoginError::Disabled);
-        }
-        Ok(self.to_auth(row, &cred))
-    }
-
     /// デモ: ゲストとして一般 ID を自動発行する（既定のイベント 0000。名前が空なら「ゲスト 0000-0012」）
     pub fn create_guest(&self, name: &str, max_guests: usize) -> anyhow::Result<AuthUser> {
         anyhow::ensure!(self.open_entry, "パスワードなしの入室は受け付けていません");
@@ -501,7 +516,6 @@ impl UserStore {
             display,
             furigana: String::new(),
             email: String::new(),
-            initial_password: String::new(),
             registered_at: crate::radio::now_jst().format("%Y-%m-%d %H:%M:%S").to_string(),
             registered_by: GUEST_REGISTRANT.into(),
         };
@@ -510,6 +524,12 @@ impl UserStore {
         inner.creds.insert(id, Credential::default());
         self.save(&inner)?;
         Ok(auth)
+    }
+
+    /// ログイン ID（0001-0012・12・16 桁など）から内部 ID。ログインの試行制限で、書き方を変えても同じ人として数えるのに使う
+    pub fn internal_id_of(&self, login_id: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        resolve_login(&inner.rows, login_id).map(|r| r.id.clone())
     }
 
     pub fn get(&self, id: &str) -> Option<AuthUser> {
@@ -536,9 +556,10 @@ impl UserStore {
     }
 
     fn check_password(&self, row: &UserRow, cred: &Credential, password: &str) -> Result<AuthUser, LoginError> {
-        let ok = match &cred.password_hash {
-            Some(h) => verify_password(h, password),
-            None => !row.initial_password.is_empty() && row.initial_password == password,
+        // パスワードを持たない ID（デモのゲスト）は、パスワードではログインできない（v0.7）
+        let ok = match (&cred.password_hash, &cred.initial_hash) {
+            (Some(h), _) | (None, Some(h)) => !password.is_empty() && verify_password(h, password),
+            (None, None) => false,
         };
         if !ok {
             return Err(LoginError::Invalid);
@@ -561,17 +582,16 @@ impl UserStore {
         };
         // 照合とハッシュ化はロックの外で。
         // デモでパスワードなしで入った一般ユーザー（まだパスワードが無い）は、現在のパスワードなしで設定できる
-        let no_password = cred.password_hash.is_none() && row.initial_password.is_empty();
+        let no_password = cred.password_hash.is_none() && cred.initial_hash.is_none();
         let passwordless = self.open_entry && no_password && !cred.admin && !row.superuser();
         if !passwordless && self.check_password(&row, &cred, current).is_err() {
             bail!("現在のパスワードが違います");
         }
         let hash = hash_password(new)?;
         let mut inner = self.inner.lock().unwrap();
-        inner.creds.entry(id.to_string()).or_default().password_hash = Some(hash);
-        if let Some(row) = inner.rows.iter_mut().find(|r| r.id == id) {
-            row.initial_password.clear();
-        }
+        let cred = inner.creds.entry(id.to_string()).or_default();
+        cred.password_hash = Some(hash);
+        cred.initial_hash = None;
         self.save(&inner)
     }
 
@@ -580,22 +600,23 @@ impl UserStore {
         let name = check_person_name(name)?;
         let name = name.as_str();
         check_email(email)?;
+        // ハッシュ化（Argon2）はロックの外で
+        let password = random_password(10);
+        let initial_hash = hash_password(&password)?;
         let mut inner = self.inner.lock().unwrap();
         let event = Self::check_event(&inner, event)?;
         let display = next_display(&inner.rows, &event)?;
         let id = new_internal_id(&inner.rows);
-        let password = random_password(10);
         inner.rows.push(UserRow {
             id: id.clone(),
             display: display.clone(),
             name: name.to_string(),
             furigana: furigana.trim().to_string(),
             email: email.trim().to_string(),
-            initial_password: password.clone(),
             registered_at: crate::radio::now_jst().format("%Y-%m-%d %H:%M:%S").to_string(),
             registered_by: registrant(by, "ID 発行"),
         });
-        inner.creds.insert(id.clone(), Credential::default());
+        inner.creds.insert(id.clone(), Credential { initial_hash: Some(initial_hash), ..Default::default() });
         self.save(&inner)?;
         Ok((id, show_key(&display), password))
     }
@@ -614,27 +635,32 @@ impl UserStore {
         if !errors.is_empty() {
             bail!("{}", errors.join(" / "));
         }
+        // 初期パスワードとハッシュは先に（ロックの外で）作る。Argon2 は 1 人あたり数十ミリ秒かかる
+        let mut passwords = Vec::with_capacity(rows.len());
+        for _ in rows {
+            let p = random_password(10);
+            let h = hash_password(&p)?;
+            passwords.push((p, h));
+        }
         let mut inner = self.inner.lock().unwrap();
         let event = Self::check_event(&inner, event)?;
         let free = 9999 - inner.rows.iter().filter(|r| r.event() == event).filter_map(|r| r.number().parse::<usize>().ok()).max().unwrap_or(0);
         anyhow::ensure!(rows.len() <= free, "イベント {event} に登録できるのはあと {free} 人です（表示 ID は 4 桁まで）");
         let mut out = Vec::with_capacity(rows.len());
         let now = crate::radio::now_jst().format("%Y-%m-%d %H:%M:%S").to_string();
-        for (r, name) in rows.iter().zip(checked) {
+        for ((r, name), (password, initial_hash)) in rows.iter().zip(checked).zip(passwords) {
             let display = next_display(&inner.rows, &event)?;
             let id = new_internal_id(&inner.rows);
-            let password = random_password(10);
             inner.rows.push(UserRow {
                 id: id.clone(),
                 display: display.clone(),
                 name,
                 furigana: r.furigana.trim().to_string(),
                 email: r.email.trim().to_string(),
-                initial_password: password.clone(),
                 registered_at: now.clone(),
                 registered_by: registrant(by, "CSV 一括登録"),
             });
-            inner.creds.insert(id.clone(), Credential::default());
+            inner.creds.insert(id.clone(), Credential { initial_hash: Some(initial_hash), ..Default::default() });
             out.push((id, show_key(&display), password));
         }
         self.save(&inner)?;
@@ -643,11 +669,13 @@ impl UserStore {
 
     /// パスワードをリセットし、新しい初期パスワードを返す（次回ログイン時に変更を求める）
     pub fn reset_password(&self, id: &str) -> anyhow::Result<String> {
-        let mut inner = self.inner.lock().unwrap();
         let password = random_password(10);
-        let row = inner.rows.iter_mut().find(|r| r.id == id).ok_or_else(|| anyhow!("ID {id} は存在しません"))?;
-        row.initial_password = password.clone();
-        inner.creds.entry(id.to_string()).or_default().password_hash = None;
+        let initial_hash = hash_password(&password)?;
+        let mut inner = self.inner.lock().unwrap();
+        anyhow::ensure!(inner.rows.iter().any(|r| r.id == id), "ID {id} は存在しません");
+        let cred = inner.creds.entry(id.to_string()).or_default();
+        cred.password_hash = None;
+        cred.initial_hash = Some(initial_hash);
         self.save(&inner)?;
         Ok(password)
     }
@@ -794,8 +822,6 @@ impl UserStore {
                     superuser: r.superuser(),
                     must_change: c.password_hash.is_none(),
                     channels: if c.admin || r.superuser() { None } else { c.channels.clone() },
-                    initial_password: (c.password_hash.is_none() && !r.initial_password.is_empty())
-                        .then(|| r.initial_password.clone()),
                     registered_at: r.registered_at.clone(),
                     registered_by: r.registered_by.clone(),
                 }
@@ -1028,8 +1054,174 @@ pub fn random_token(len: usize) -> String {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // 一時ファイルは「元の名前.tmp」（users.csv.before-* のような名前でも、ほかのファイルの一時ファイルと重ならない）
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("data");
+    let tmp = path.with_file_name(format!("{name}.tmp"));
     std::fs::write(&tmp, bytes)?;
+    // 名簿・認証情報はサーバの利用者だけが読めるようにする
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// データフォルダの users.csv のバックアップ（users.csv.before-*）から、平文の初期パスワード列を消す。
+/// 書き直したファイルの数を返す（読めない・形式が違うファイルはそのまま残し、警告だけ出す）
+fn scrub_backups(data_dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(data_dir) else { return 0 };
+    let mut n = 0;
+    for e in entries.flatten() {
+        let path = e.path();
+        let is_backup = path.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("users.csv.before-"));
+        if !is_backup {
+            continue;
+        }
+        match scrub_csv(&path) {
+            Ok(true) => n += 1,
+            Ok(false) => {}
+            Err(e) => tracing::warn!("{} の初期パスワード列を消せません（手で削除してください）: {e:#}", path.display()),
+        }
+    }
+    n
+}
+
+/// CSV の「初期パスワード」列を空にして書き直す（列が無い・すでに空なら何もしないで false）
+fn scrub_csv(path: &Path) -> anyhow::Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    let bom = text.starts_with('\u{feff}');
+    let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(text.trim_start_matches('\u{feff}').as_bytes());
+    let headers = rdr.headers()?.clone();
+    let Some(col) = headers.iter().position(|h| h == "初期パスワード") else { return Ok(false) };
+    let mut changed = false;
+    let mut wtr = csv::WriterBuilder::new().flexible(true).from_writer(vec![]);
+    wtr.write_record(&headers)?;
+    for rec in rdr.records() {
+        let rec = rec?;
+        let fields: Vec<&str> = rec
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                if i == col && !f.is_empty() {
+                    changed = true;
+                    ""
+                } else {
+                    f
+                }
+            })
+            .collect();
+        wtr.write_record(&fields)?;
+    }
+    if changed {
+        let mut bytes = if bom { "\u{feff}".as_bytes().to_vec() } else { vec![] };
+        bytes.extend(wtr.into_inner().map_err(|e| anyhow!(e.to_string()))?);
+        write_atomic(path, &bytes)?;
+    }
+    Ok(changed)
+}
+
+/// 公開される場所（ConfigMap など）に置くハッシュ用の強めの Argon2id（m=64MiB, t=3, p=1）。
+/// `macross hash-password` で使う。照合はハッシュに書かれた設定で行われるので、ほかの処理は変えなくてよい
+pub fn hash_password_strong(pw: &str) -> anyhow::Result<String> {
+    let params = argon2::Params::new(65_536, 3, 1, None).map_err(|e| anyhow!("Argon2 の設定が不正です: {e}"))?;
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password(pw.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| anyhow!("パスワードのハッシュ化に失敗: {e}"))
+}
+
+/// `macross hash-password --generate` 用の 24 文字のパスワード
+pub fn generate_strong_password() -> String {
+    random_password(24)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SuperuserCfg;
+
+    /// テストごとの空のデータフォルダ
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("macross-users-{name}-{}-{}", std::process::id(), random_token(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const UID: &str = "a1b2c3d400000005";
+
+    #[test]
+    fn legacy_plain_initial_password_is_moved_to_hash() {
+        let dir = temp_dir("legacy");
+        let csv = "ID,名前,ふりがな,メールアドレス,初期パスワード,登録日時,登録者\n\
+                   a1b2c3d400000005,山田,やまだ,,Plain1234x,,\n";
+        std::fs::write(dir.join("users.csv"), csv).unwrap();
+        std::fs::write(dir.join("users.csv.before-id16-20260101-000000"), csv).unwrap();
+
+        let (store, _, _) = UserStore::open(&dir, &SuperuserCfg::default()).unwrap();
+        // 平文はどのファイルにも残らない
+        for f in ["users.csv", "users.csv.before-id16-20260101-000000", "credentials.json"] {
+            let text = std::fs::read_to_string(dir.join(f)).unwrap();
+            assert!(!text.contains("Plain1234x"), "{f} に平文が残っている");
+        }
+        // 同じパスワードでログインでき、変更を求められる
+        let u = store.authenticate(UID, "Plain1234x").ok().expect("初期パスワードでログインできる");
+        assert!(u.must_change);
+        assert!(store.authenticate(UID, "wrong-pass").is_err());
+
+        // 変更すると初期パスワードは使えなくなる
+        store.change_password(&u.id, "Plain1234x", "new-password-1").unwrap();
+        assert!(store.authenticate(UID, "Plain1234x").is_err());
+        assert!(!store.authenticate(UID, "new-password-1").ok().unwrap().must_change);
+
+        // もう一度読み込んでも同じ（ハッシュが保存されている）
+        drop(store);
+        let (store, _, _) = UserStore::open(&dir, &SuperuserCfg::default()).unwrap();
+        assert!(store.authenticate(UID, "new-password-1").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_issues_hashed_initial_password() {
+        let dir = temp_dir("reset");
+        let (store, bootstrap, _) = UserStore::open(&dir, &SuperuserCfg::default()).unwrap();
+        // 0000 の初期パスワードもハッシュで保存される
+        let (su_login, su_pw) = bootstrap.expect("0000 を作った");
+        assert!(store.authenticate(&su_login, &su_pw).is_ok());
+        assert!(!std::fs::read_to_string(dir.join("users.csv")).unwrap().contains(&su_pw));
+
+        let admin = store.authenticate(&su_login, &su_pw).ok().unwrap();
+        let (id, login, pw) = store.create_user(DEFAULT_EVENT, "鈴木", "すずき", "", &admin).unwrap();
+        assert!(store.authenticate(&login, &pw).is_ok());
+        let new_pw = store.reset_password(&id).unwrap();
+        assert!(store.authenticate(&login, &pw).is_err());
+        assert!(store.authenticate(&login, &new_pw).ok().unwrap().must_change);
+        assert!(store.list().iter().all(|v| v.must_change || v.superuser || v.id != id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guest_cannot_log_in_without_password() {
+        let dir = temp_dir("guest");
+        let (mut store, _, _) = UserStore::open(&dir, &SuperuserCfg::default()).unwrap();
+        store.set_open_entry(true);
+        let g = store.create_guest("", 10).unwrap();
+        // 既存のゲスト ID には、パスワード空欄でも何かのパスワードでもログインできない
+        assert!(store.authenticate(&g.display_id, "").is_err());
+        assert!(store.authenticate(&g.display_id, "anything").is_err());
+        // 本人がパスワードを設定すれば、その ID でログインできる
+        store.change_password(&g.id, "", "guest-pass-1").unwrap();
+        assert!(store.authenticate(&g.display_id, "guest-pass-1").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strong_hash_verifies() {
+        let h = hash_password_strong("correct horse").unwrap();
+        assert!(h.contains("m=65536,t=3,p=1"));
+        assert!(verify_password(&h, "correct horse"));
+        assert!(!verify_password(&h, "wrong"));
+    }
 }

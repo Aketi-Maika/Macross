@@ -63,7 +63,9 @@ struct Ctx {
     bin_tx: mpsc::Sender<Vec<u8>>,
 }
 
-pub async fn run(st: Arc<AppState>, user: AuthUser, socket: WebSocket) {
+/// `login_session` はこの接続を開いたログインセッション（Cookie のトークンの SHA-256）。
+/// 接続中も定期的に確かめ、ログアウト・期限切れ・無効化されたら切る（v0.7）
+pub async fn run(st: Arc<AppState>, user: AuthUser, login_session: String, socket: WebSocket) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
 
@@ -74,6 +76,7 @@ pub async fn run(st: Arc<AppState>, user: AuthUser, socket: WebSocket) {
         admin: user.admin,
         superuser: user.superuser,
         allowed: st.users.channels_of(&user.id),
+        session: &login_session,
     };
     let Some(conn) = st.radio.register(member, tx) else {
         let msg = ServerMsg::Error { message: "接続数の上限に達しています".into() };
@@ -128,6 +131,16 @@ pub async fn run(st: Arc<AppState>, user: AuthUser, socket: WebSocket) {
                 }
             },
             _ = keepalive.tick() => {
+                // ログインがまだ有効か（ログアウト・期限切れ・パスワードの変更や ID の無効化で消えていないか）
+                let valid = ctx.st.sessions.user_of_hash(&login_session).is_some_and(|u| u == ctx.user.id)
+                    && ctx.st.users.get(&ctx.user.id).is_some();
+                if !valid {
+                    tracing::info!("ログインが無効になったため切断: {} ({}) conn={}", ctx.user.name, ctx.user.display_id, ctx.conn);
+                    ctx.send(ServerMsg::Hangup { reason: "ログインの有効期限が切れました。もう一度ログインしてください".into(), retry: false });
+                    continue;
+                }
+                // 無線を使っている間はログインを切らない
+                ctx.st.sessions.touch_hash(&login_session);
                 if let Some((session, _)) = &ctx.session {
                     if let Err(e) = ctx.st.janus.keepalive(*session).await {
                         tracing::warn!("Janus keepalive 失敗: {e:#}");

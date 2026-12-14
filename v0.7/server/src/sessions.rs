@@ -23,7 +23,8 @@ pub struct Sessions {
     inner: Mutex<HashMap<String, Entry>>,
 }
 
-fn hash(token: &str) -> String {
+/// トークンの SHA-256（16 進）。無線の接続をセッションに結びつけるのにも使う
+pub fn hash(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -104,12 +105,36 @@ impl Sessions {
 
     /// そのユーザのセッションをすべて破棄（無効化・パスワードリセット時）
     pub fn remove_user(&self, user: &str) {
+        self.remove_user_except(user, None);
+    }
+
+    /// そのユーザのセッションを、keep（トークンのハッシュ）以外すべて破棄（本人のパスワード変更時。v0.7）
+    pub fn remove_user_except(&self, user: &str, keep: Option<&str>) {
         let mut m = self.inner.lock().unwrap();
         let before = m.len();
-        m.retain(|_, e| e.user != user);
+        m.retain(|k, e| e.user != user || keep == Some(k.as_str()));
         if m.len() != before {
             self.save(&m);
         }
+    }
+
+    /// トークンのハッシュからユーザ ID（期限切れ・不明なら None）。無線の接続中の確認に使う（v0.7）
+    pub fn user_of_hash(&self, token_hash: &str) -> Option<String> {
+        let m = self.inner.lock().unwrap();
+        m.get(token_hash).filter(|e| e.expires > now()).map(|e| e.user.clone())
+    }
+
+    /// トークンのハッシュで期限を延ばす（無線を使っている間はログインを切らない。半分を切っていたときだけ）
+    pub fn touch_hash(&self, token_hash: &str) {
+        let mut m = self.inner.lock().unwrap();
+        let t = now();
+        let ttl = self.ttl_secs;
+        let Some(e) = m.get_mut(token_hash) else { return };
+        if e.expires <= t || e.expires - t > ttl / 2 {
+            return;
+        }
+        e.expires = t + ttl;
+        self.save(&m);
     }
 
     fn save(&self, m: &HashMap<String, Entry>) {
@@ -127,5 +152,32 @@ impl Sessions {
         if let Err(e) = result {
             tracing::warn!("{} を保存できません: {e:#}", self.path.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_sessions() -> (Sessions, PathBuf) {
+        let path = std::env::temp_dir().join(format!("macross-sessions-{}-{}.json", std::process::id(), crate::users::random_token(6)));
+        (Sessions::open(path.clone(), 30), path)
+    }
+
+    #[test]
+    fn remove_user_except_keeps_only_that_token() {
+        let (s, path) = temp_sessions();
+        s.insert("tok-a", "u1");
+        s.insert("tok-b", "u1");
+        s.insert("tok-c", "u2");
+        s.remove_user_except("u1", Some(&hash("tok-a")));
+        assert_eq!(s.get("tok-a").as_deref(), Some("u1"));
+        assert_eq!(s.get("tok-b"), None);
+        assert_eq!(s.get("tok-c").as_deref(), Some("u2"));
+        assert_eq!(s.user_of_hash(&hash("tok-a")).as_deref(), Some("u1"));
+        s.remove_user("u1");
+        assert_eq!(s.get("tok-a"), None);
+        assert_eq!(s.user_of_hash(&hash("tok-a")), None);
+        let _ = std::fs::remove_file(path);
     }
 }
