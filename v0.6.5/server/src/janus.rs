@@ -108,6 +108,10 @@ impl Janus {
                 "sampling_rate": sampling_rate,
                 "permanent": false,
                 "record": false,
+                // 音声を WebSocket で運ぶとき、Macross サーバは plain RTP の参加者として入る。
+                // 既定（false）だと join が "Plain RTP participants not allowed in this room" で拒否される。
+                // WebRTC で参加する人には影響しない
+                "allow_rtp_participants": true,
             }))
             .await?;
         match d["error_code"].as_u64() {

@@ -87,6 +87,20 @@ async fn uplink(sock: Arc<UdpSocket>, janus: SocketAddr, mut enc: SendBox<opus::
     let mut last: Option<Instant> = None;
     let mut pcm = [0i16; FRAME];
     let mut buf = [0u8; 1500];
+    // Janus AudioBridge は plain RTP の参加者から有効な RTP を 1 つ受け取るまで、ミックスした音を送ってこない。
+    // 参加した直後に無音を 1 フレーム送って、話していない人にも音が届くようにする
+    // （join のときはミュートなので、この無音はミックスに入らない）
+    match enc.0.encode(&pcm, &mut buf[12..]) {
+        Ok(n) => {
+            rtp_header(&mut buf, true, seq, ts, ssrc);
+            seq = seq.wrapping_add(1);
+            last = Some(Instant::now());
+            if let Err(e) = sock.send_to(&buf[..12 + n], janus).await {
+                tracing::warn!("Janus への最初の RTP 送信失敗（受話が始まらない可能性）: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("Opus エンコード失敗（最初の無音）: {e}"),
+    }
     while let Some(frame) = rx.recv().await {
         for (o, b) in pcm.iter_mut().zip(&frame) {
             *o = ulaw_decode(*b);
@@ -114,16 +128,21 @@ async fn uplink(sock: Arc<UdpSocket>, janus: SocketAddr, mut enc: SendBox<opus::
                 continue;
             }
         };
-        buf[0] = 0x80;
-        buf[1] = PAYLOAD_TYPE | if marker { 0x80 } else { 0 };
-        buf[2..4].copy_from_slice(&seq.to_be_bytes());
-        buf[4..8].copy_from_slice(&ts.to_be_bytes());
-        buf[8..12].copy_from_slice(&ssrc.to_be_bytes());
+        rtp_header(&mut buf, marker, seq, ts, ssrc);
         seq = seq.wrapping_add(1);
         if let Err(e) = sock.send_to(&buf[..12 + n], janus).await {
             tracing::debug!("Janus への RTP 送信失敗: {e}");
         }
     }
+}
+
+/// RTP ヘッダ（12 バイト・Opus・CSRC なし）を buf の先頭に書く
+fn rtp_header(buf: &mut [u8], marker: bool, seq: u16, ts: u32, ssrc: u32) {
+    buf[0] = 0x80;
+    buf[1] = PAYLOAD_TYPE | if marker { 0x80 } else { 0 };
+    buf[2..4].copy_from_slice(&seq.to_be_bytes());
+    buf[4..8].copy_from_slice(&ts.to_be_bytes());
+    buf[8..12].copy_from_slice(&ssrc.to_be_bytes());
 }
 
 /// Janus のミックス → RTP → Opus を復号 → μ-law → ブラウザ
@@ -235,6 +254,21 @@ mod tests {
             assert!(err <= (s as i32).abs() / 16 + 8, "s={s} d={d}");
         }
         assert_eq!(ulaw_encode(0), 0xff);
+    }
+
+    #[test]
+    fn rtp_header_roundtrips_with_payload() {
+        let mut p = vec![0u8; 15];
+        p[12..].copy_from_slice(&[7, 8, 9]);
+        rtp_header(&mut p, true, 0x1234, 0xdead_beef, 42);
+        assert_eq!(p[0], 0x80);
+        assert_eq!(p[1], 0x80 | PAYLOAD_TYPE);
+        assert_eq!(&p[2..4], &[0x12, 0x34]);
+        assert_eq!(&p[4..8], &[0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(&p[8..12], &[0, 0, 0, 42]);
+        assert_eq!(rtp_payload(&p), Some(&[7u8, 8, 9][..]));
+        rtp_header(&mut p, false, 0, 0, 0);
+        assert_eq!(p[1], PAYLOAD_TYPE);
     }
 
     #[test]
