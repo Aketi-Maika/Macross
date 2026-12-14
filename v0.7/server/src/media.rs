@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! 音声を WebSocket で運ぶとき（`audio.transport: websocket`）の中継（v0.6.5）
 //!
 //! ブラウザ ⇔ (WebSocket のバイナリ) ⇔ Rust ⇔ (plain RTP / Opus, 127.0.0.1) ⇔ Janus AudioBridge

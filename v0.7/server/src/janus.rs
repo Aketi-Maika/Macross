@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! Janus Gateway HTTP API クライアント（AudioBridge プラグイン用）
 
 use anyhow::{anyhow, bail};

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: CPAL-1.0 -->
+<!-- SPDX-License-Identifier: MIT -->
 <script setup>
 /** スマホ・タブレットで管理系の画面を開いたときの「PC 推奨」のお知らせ（閉じたら次からは出さない） */
 import { ref, onMounted, onBeforeUnmount } from 'vue'

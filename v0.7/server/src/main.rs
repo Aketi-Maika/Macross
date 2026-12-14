@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! Macross v0.7 サーバ（9チャンネル・LR受聴・TTS・位置情報）
 //!
 //! 使い方: macross [--config Macross.yaml]

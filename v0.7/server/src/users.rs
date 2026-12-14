@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! ID 管理（users.csv）と認証情報（credentials.json）
 //!
 //! - users.csv: ID, 名前, ふりがな, メールアドレス, 初期パスワード

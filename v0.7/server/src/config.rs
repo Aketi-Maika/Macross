@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! Macross.yaml の読み込み
 
 use anyhow::Context;

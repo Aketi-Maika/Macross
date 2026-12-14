@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: CPAL-1.0 -->
+<!-- SPDX-License-Identifier: MIT -->
 <script setup>
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -59,11 +59,11 @@ async function onLogout() {
     <router-view v-slot="{ Component }">
       <keep-alive :include="activeSession ? ['Radio'] : []"><component :is="Component" /></keep-alive>
     </router-view>
-    <!-- 帰属表示（CPAL-1.0 Exhibit B。全ページに出す。スマホのタブバーに隠れないよう main の中に置く） -->
+    <!-- 著作権表示（MIT。全ページに出す。スマホのタブバーに隠れないよう main の中に置く） -->
     <footer class="app-footer">
       <a href="https://github.com/Aketi-Maika/Macross" target="_blank" rel="noopener">Macross: Made in Aketimaika Communication Radio with On-demand Speech Services</a>
       <span>Copyright © 2025-2026 Aketi-Maika</span>
-      <a href="/LICENSE.txt" target="_blank" rel="noopener">CPAL-1.0</a>
+      <a href="/LICENSE.txt" target="_blank" rel="noopener">MIT License</a>
     </footer>
   </main>
 </template>

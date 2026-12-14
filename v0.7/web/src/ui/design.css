@@ -151,6 +151,6 @@ code { padding: 3px 7px; border-radius: 4px; background: var(--soft); overflow-w
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
 .pc-notice-wrap { padding-bottom: 0; }
-/* 帰属表示（CPAL-1.0 Exhibit B・v0.7） */
+/* 著作権表示（MIT・v0.7） */
 .app-footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; padding: 18px 14px 6px; color: var(--muted); font-size: .78rem; text-align: center; }
 .app-footer a { color: inherit; }

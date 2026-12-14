@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! ログインセッション（data/sessions.json に保存。サーバを再起動してもログインしたまま）
 //!
 //! ファイルにはトークンそのものではなく SHA-256 のハッシュだけを書く

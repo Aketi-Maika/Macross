@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! ログインの試行制限（v0.7）
 //!
 //! - 送信元 IP ごと: 失敗が 5 分で 10 回を超えたら止める

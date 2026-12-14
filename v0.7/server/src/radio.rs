@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! チャンネル（最大9）・接続者・発言者（発言枠）の管理
 //!
 //! 1 接続は L / R の 2 つの「受聴口」を持ち、それぞれ別のチャンネルに参加できる（LR受聴）。

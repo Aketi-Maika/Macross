@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: CPAL-1.0 -->
+<!-- SPDX-License-Identifier: MIT -->
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { api, session } from '../api.js'

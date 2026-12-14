@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! 押下ごとの録音・読み上げ音声を MP3 で保存し、保持期間を過ぎたものを削除する
 //!
 //! PTT: Janus AudioBridge が発言者ごとに書き出した .mjr を janus-pp-rec で .opus に、ffmpeg で .mp3 に変換する。

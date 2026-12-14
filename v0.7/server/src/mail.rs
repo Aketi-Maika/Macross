@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! メール送信（SMTP）。設定は管理画面から変更し data/mail.json に保存する
 //!
 //! 自宅回線などでは 25 番ポートからの直接送信がブロックされる（OP25B）ため、

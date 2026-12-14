@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: CPAL-1.0 -->
+<!-- SPDX-License-Identifier: MIT -->
 <script setup>
 defineProps({ name: { type: String, required: true } })
 const paths = {

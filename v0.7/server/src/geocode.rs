@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! 住所の取得（国土地理院の逆ジオコーダ）
 //!
 //! 地図で点を押したときに「東京都千代田区丸の内一丁目」のような住所を出す。

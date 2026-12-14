@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 import { ref, watch } from 'vue'
 const allowed = ['dark', 'white', 'gray']
 function initialTheme() {

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: CPAL-1.0 -->
+<!-- SPDX-License-Identifier: MIT -->
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { api } from '../api.js'

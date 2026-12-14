@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 import { reactive } from 'vue'
 
 /** ログイン中ユーザ（null = 未ログイン, undefined = 未確認） */

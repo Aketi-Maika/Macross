@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! 操作履歴（data/audit/YYYY-MM.csv）
 //!
 //! 管理者の操作（ID 発行・CSV 登録・削除・無効化・パスワードリセット・権限・名前の変更・イベントなど）を

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: CPAL-1.0 -->
+<!-- SPDX-License-Identifier: MIT -->
 <script setup>
 import { theme } from '../ui/theme.js'
 const themes = [{ id: 'dark', label: 'ダーク' }, { id: 'white', label: 'ホワイト' }, { id: 'gray', label: 'グレー' }]

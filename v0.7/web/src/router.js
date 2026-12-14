@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { session, loadSession } from './api.js'
 import Login from './views/Login.vue'

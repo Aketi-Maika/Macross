@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router.js'

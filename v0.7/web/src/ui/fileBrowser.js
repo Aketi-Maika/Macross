@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 // Existing File Browser v2 API, behind the existing Macross admin gate.
 // This UI only lists and reads recordings; it never modifies stored files.
 let token = ''

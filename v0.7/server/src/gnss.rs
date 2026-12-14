@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! 位置の記録（GNSS ログ）
 //!
 //! `<data_dir>/gnss/YYYY-MM-DD.csv`（日本時間の日付ごと・BOM 付き UTF-8）に追記する。

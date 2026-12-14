@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! ブラウザ 1 接続ぶんの WebSocket 処理
 //!
 //! ブラウザ ⇔ (WebSocket) ⇔ Rust ⇔ (HTTP API) ⇔ Janus AudioBridge

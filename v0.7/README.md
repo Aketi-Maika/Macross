@@ -1,13 +1,13 @@
 # Macross v0.7
 
-v0.6.5（Kubernetes / OSS Showcase で動かせる版）に、**ヘッドホンの再生ボタンでの PTT** と **ライセンス（CPAL-1.0）** を加えた版。
+v0.6.5（Kubernetes / OSS Showcase で動かせる版）に、**ヘッドホンの再生ボタンでの PTT** と **ライセンス（MIT）** を加えた版。
 
 ## v0.7 で変わったこと
 
 | 項目 | 内容 |
 |---|---|
 | ヘッドホンの再生ボタンで話す | Bluetooth・有線のヘッドホン（イヤホン）の再生ボタン、ロック画面の再生/一時停止で PTT を操作できる。Web ではボタンの押し始めと離した瞬間が分からず、スマホでは長押しが OS の音声アシスタント（Siri・Google アシスタント）に使われてブラウザに届かないため、**一押しで送信開始、もう一押しで停止**（許可で高い音、停止で中くらいの音、発言枠がいっぱいなら低い音）。止め忘れたら 30 秒で自動停止。PC のメディアキー（再生/一時停止）は押下と解放が届くので、画面のボタンと同じく **押している間だけ送信**。LR受聴のときは左 (L) のチャンネルに送る（Space キーと同じ）。これまでロック画面の一時停止は「受信音を消す」だったが、v0.7 から PTT に変わった |
-| ライセンス | CPAL-1.0 を付けた（[LICENSE](LICENSE)、下の「ライセンス」）。全ページの下部に帰属表示（著作権・フレーズ・URL・ライセンスへのリンク）を出す。ソースの先頭に `SPDX-License-Identifier: CPAL-1.0` |
+| ライセンス | MIT License を付けた（[LICENSE](LICENSE)、下の「ライセンス」）。全ページの下部に著作権表示（プロジェクトの URL・ライセンスへのリンク）を出す。ソースの先頭に `SPDX-License-Identifier: MIT` |
 | ログインの試行制限 | 送信元 IP ごと（5 分で 10 回失敗したら止める）とアカウントごと（5 回続けて失敗したら 1 分、その後は失敗のたびに倍・最大 15 分。成功で戻る）に止め、止めている間は HTTP 429（`Retry-After` 付き）を返す。パスワードの照合（Argon2）は同時に `limits.login_concurrency` 件（既定 2）までで、3 秒待っても空かなければ「混み合っています」。ゲスト ID の発行も送信元ごとに 10 分で 5 件まで。送信元の IP は Caddy が `X-Real-IP` で渡す（Kubernetes では Gateway の `X-Forwarded-For`、Cloudflare Tunnel では `Cf-Connecting-IP` から取る）。Prometheus の `macross_logins_total{result="rate_limited"}` で数えられる |
 | デモ入室は新しいゲスト ID だけ | `demo.open_entry` でパスワードなしで入れるのは「入室する」で新しいゲスト ID を発行するときだけになった。**既存の ID（ゲストを含む）には常にパスワードが必要**（v0.6.5 では既存の一般 ID にパスワード空欄でログインでき、ID を知っている人が本人になりすませた）。同じ ID で入り直したいゲストは、入室後に「パスワード変更」でパスワードを決めておく |
 | パスワード変更で他の端末をログアウト | 本人がパスワードを変えると、変更した端末以外のログインと無線の接続をすべて切る（盗まれた Cookie を使えなくする）。管理者によるリセット・無効化は今までどおり全端末を切る |
@@ -18,15 +18,12 @@ v0.6.5（Kubernetes / OSS Showcase で動かせる版）に、**ヘッドホン�
 
 ## ライセンス
 
-Macross は **[CPAL-1.0](https://opensource.org/license/cpal-1-0)（Common Public Attribution License 1.0）** で公開しています（全文は [LICENSE](LICENSE)）。MPL 1.1 をもとにしたライセンスで、次の点に注意してください。
+Macross は **[MIT License](https://opensource.org/license/mit)** で公開しています（全文は [LICENSE](LICENSE)。v0.7 から）。
 
-- 利用・改変・再配布はできる。改変したファイルはソースを公開する（MPL と同じくファイル単位）
-- **ネットワーク越しに使わせる場合（Web サービスとして提供する場合）も配布とみなされ**、ソースの公開が必要（第 15 条）
-- **帰属表示**: 画面に次の帰属情報を表示し続ける（Exhibit B。Macross では全ページの下部と、ヘッダーのロゴで表示している）
-  - Copyright (c) 2025-2026 Aketi-Maika
-  - Macross: Made in Aketimaika Communication Radio with On-demand Speech Services
-  - https://github.com/Aketi-Maika/Macross
-  - ロゴ（`web/public/macross-logo.png`）
+- 商用・非商用を問わず、利用・改変・再配布・販売ができる。改変したソースを公開する義務はない
+- 再配布するときは（ソースでもビルドしたものでも）、著作権表示 `Copyright (c) 2025-2026 Aketi-Maika` とライセンスの全文を含める
+- 無保証（作者は利用によって生じた損害の責任を負わない）
+- Macross の画面では、全ページの下部に著作権表示とライセンスへのリンクを出している（MIT では必須ではない）
 - 一緒に動かす他のソフト（Janus Gateway = GPL-3.0、Caddy = Apache-2.0、Grafana = AGPL-3.0、Prometheus = Apache-2.0、File Browser = Apache-2.0 など）は Macross のコードではなく、それぞれのライセンスに従う
 
 ## v0.6.5 の概要

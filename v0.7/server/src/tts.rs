@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! テキスト読み上げ（Open JTalk）
 //!
 //! テキスト → open_jtalk で WAV → ffmpeg で Ogg Opus → Janus AudioBridge の play_file でチャンネルに流す。

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 //! Prometheus 向けメトリクス（/metrics, 既定 127.0.0.1:9180）
 
 use crate::AppState;

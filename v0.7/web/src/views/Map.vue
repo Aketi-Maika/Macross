@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: CPAL-1.0 -->
+<!-- SPDX-License-Identifier: MIT -->
 <script setup>
 /**
  * 管理者向けの地図（3D）。接続中の人の現在地と、位置の記録（GNSS ログ CSV）を表示する。

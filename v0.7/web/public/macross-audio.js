@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CPAL-1.0
+// SPDX-License-Identifier: MIT
 // Macross v0.6.5: 音声を WebSocket で運ぶとき（audio.transport: websocket）の AudioWorklet
 //
 //   macross-capture: マイク → 16kHz に間引き → G.711 μ-law 20ms（320 バイト）ごとに main スレッドへ

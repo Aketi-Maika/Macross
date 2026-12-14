@@ -1,7 +1,7 @@
 [package]
 name = "macross"
 version = "0.7.0"
-license = "CPAL-1.0"
+license = "MIT"
 edition = "2021"
 description = "Macross α: PTT radio over WebRTC (Janus AudioBridge MCU)"
 
