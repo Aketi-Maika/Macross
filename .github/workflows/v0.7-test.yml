@@ -1,0 +1,41 @@
+# Macross v0.7 のテスト（サーバの単体テストと画面のビルド）
+#   Windows の開発機ではアプリ制御ポリシーでテストの実行ファイルが止められるため、ここで確かめる
+name: v0.7 test
+
+on:
+  push:
+    paths:
+      - "v0.7/**"
+      - ".github/workflows/v0.7-test.yml"
+  pull_request:
+    paths:
+      - "v0.7/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: v0.7/server
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus-dev pkg-config cmake
+      - run: cargo test --locked
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: v0.7/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
